@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: ma-company-finder
+    runtime: python
+    buildCommand: |
+      pip install uv
+      uv sync
+      uv run python db/make_data.py
+      uv run python db/build.py
+    startCommand: uv run marimo run app.py --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ADZUNA_APP_ID
+        sync: false
+      - key: ADZUNA_APP_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
