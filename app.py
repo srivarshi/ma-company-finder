@@ -82,7 +82,7 @@ def __(OpenAI, get_con, json, mo, os, search_btn, user_input):
     if _client:
         try:
             _parse_response = _client.chat.completions.create(
-                model="openrouter/free",
+                model="deepseek/deepseek-v4.1-flash-1017",
                 messages=[{"role": "user", "content": f"""
 Extract search filters from this person's description and return ONLY valid JSON:
 {{
