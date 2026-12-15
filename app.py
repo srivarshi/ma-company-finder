@@ -189,8 +189,7 @@ def __(Counter, get_con, json, mo):
     _dj = json.dumps(_D)
 
     # ── SPA HTML ─────────────────────────────────────────────────────────────
-    _out = mo.Html(f"""
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+    mo.Html(f"""
 <style>
 .ma{{
   --bg:#f6f7fb;--card:#fff;--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;
@@ -491,8 +490,8 @@ function goV(v, el) {{
   if (el) el.classList.add('on');
   CURRENT = v;
   window.scrollTo(0, 0);
-  if (v === 'overview') setTimeout(drawOverview, 60);
-  if (v === 'gems')     setTimeout(drawGems, 60);
+  if (v === 'overview') {{ if (window.Chart) drawOverview(); else setTimeout(drawOverview, 300); }}
+  if (v === 'gems')     {{ if (window.Chart) drawGems();    else setTimeout(drawGems, 300); }}
 }}
 
 /* KPI count-up */
@@ -785,13 +784,19 @@ function runMatch() {{
 }});
 $('matchQ').addEventListener('keydown', e => {{ if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runMatch(); }});
 
-/* init */
+/* init — load Chart.js first, then draw */
 buildKPIs();
 buildTables();
-setTimeout(drawOverview, 150);
+(function() {{
+  if (window.Chart) {{ drawOverview(); return; }}
+  var s = document.createElement('script');
+  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+  s.onload = function() {{ if (CUR === 'overview') drawOverview(); }};
+  s.onerror = function() {{ console.warn('Chart.js failed to load'); }};
+  document.head.appendChild(s);
+}})();
 </script>
 """)
-    return _out
 
 if __name__ == "__main__":
     app.run()
