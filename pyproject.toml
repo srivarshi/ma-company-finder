@@ -3,7 +3,7 @@ name = "project"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.11"
 dependencies = [
     "duckdb>=1.5.6",
     "marimo[recommended]",
