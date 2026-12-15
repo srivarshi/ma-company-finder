@@ -189,7 +189,7 @@ def __(Counter, get_con, json, mo):
     _dj = json.dumps(_D)
 
     # ── SPA HTML ─────────────────────────────────────────────────────────────
-    mo.Html(f"""
+    _out = mo.Html(f"""
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
 .ma{{
@@ -791,6 +791,7 @@ buildTables();
 setTimeout(drawOverview, 150);
 </script>
 """)
+    return _out
 
 if __name__ == "__main__":
     app.run()
