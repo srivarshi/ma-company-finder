@@ -188,6 +188,19 @@ def __(Counter, get_con, json, mo):
     }
     _dj = json.dumps(_D)
 
+    # Static KPI HTML so numbers show even if JS is blocked
+    _kpi_html = "".join(f"""
+      <div class="ma-kpi" style="--kc:{c}" onclick="goV('{go}')">
+        <div class="kpi-l">{label}</div>
+        <div class="kpi-n">{_D['kpi'][key]:,}</div>
+        <div class="kpi-d">{desc}</div>
+      </div>""" for label, key, c, go, desc in [
+        ("MA companies hiring", "companies", "var(--blue)",   "gems",   "Active on Adzuna"),
+        ("Funded companies",    "funded",    "var(--violet)", "funded", "VC-backed startups"),
+        ("Live job postings",   "postings",  "var(--teal)",   "gems",   "Via Adzuna API"),
+        ("YC startups",         "yc",        "var(--amber)",  "yc",     "Y Combinator alumni"),
+    ])
+
     # ── SPA HTML ─────────────────────────────────────────────────────────────
     mo.Html(f"""
 <style>
@@ -364,7 +377,7 @@ def __(Counter, get_con, json, mo):
 <div id="v-overview" class="ma-view on">
   <h1 class="ma-h1">The Massachusetts hiring landscape</h1>
   <p class="ma-sub">Who is hiring, where, and how much they pay. Click a card to jump to its section.</p>
-  <div class="ma-kpis" id="kpiGrid"></div>
+  <div class="ma-kpis" id="kpiGrid">{_kpi_html}</div>
   <div class="ma-charts">
     <div class="ma-cc">
       <div class="ma-cchd">
@@ -784,17 +797,25 @@ function runMatch() {{
 }});
 $('matchQ').addEventListener('keydown', e => {{ if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runMatch(); }});
 
-/* init — load Chart.js first, then draw */
-buildKPIs();
-buildTables();
-(function() {{
-  if (window.Chart) {{ drawOverview(); return; }}
-  var s = document.createElement('script');
-  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-  s.onload = function() {{ if (CUR === 'overview') drawOverview(); }};
-  s.onerror = function() {{ console.warn('Chart.js failed to load'); }};
-  document.head.appendChild(s);
-}})();
+/* init — wait for DOM to be fully attached before populating */
+function _maInit() {{
+  if (!document.getElementById('kpiGrid')) {{
+    setTimeout(_maInit, 80);   /* retry until Marimo has attached the HTML */
+    return;
+  }}
+  buildKPIs();
+  buildTables();
+  if (window.Chart) {{
+    drawOverview();
+  }} else {{
+    var s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+    s.onload = function() {{ if (CUR === 'overview') drawOverview(); }};
+    s.onerror = function() {{ console.warn('Chart.js CDN blocked — charts unavailable'); }};
+    document.head.appendChild(s);
+  }}
+}}
+_maInit();
 </script>
 """)
 
