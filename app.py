@@ -8,9 +8,11 @@ def __():
     import marimo as mo
     import duckdb
     import json
+    import os
     import html as html_mod
     from collections import Counter
     from dotenv import load_dotenv
+    from openai import OpenAI
 
     load_dotenv()
     DB_PATH = "db/database.duckdb"
@@ -18,11 +20,16 @@ def __():
     def get_con():
         return duckdb.connect(DB_PATH, read_only=True)
 
-    return Counter, html_mod, get_con, json, mo
+    openrouter_client = OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=os.getenv("OPENROUTER_API_KEY", ""),
+    )
+
+    return Counter, html_mod, get_con, json, mo, openrouter_client
 
 # ── Cell 2: data queries — runs ONCE, never re-executes on user input ────────
 @app.cell
-def __(Counter, html_mod, get_con, json, mo):
+def __(Counter, html_mod, get_con, json, mo, openrouter_client):
     _con = get_con()
 
     # ── KPIs ────────────────────────────────────────────────────────────────
@@ -443,6 +450,52 @@ def __(Counter, html_mod, get_con, json, mo):
         results.sort(key=lambda x: -x["score"])
         return results[:12]
 
+    # ── AI-enhanced match — DeepSeek extracts filters, Python scores ─────────
+    def run_match_ai(query, funded_data, yc_data, gems_data):
+        """Call DeepSeek to extract keywords/city/industry/summary, then score."""
+        if not query or not query.strip():
+            return [], ""
+        import json as _jl
+        ai_summary = ""
+        try:
+            resp = openrouter_client.chat.completions.create(
+                model="deepseek/deepseek-v4.1-flash-1017",
+                messages=[{"role": "user", "content": (
+                    "Extract search filters from this person's description "
+                    "and return ONLY valid JSON with no extra text:\n"
+                    "{\n"
+                    '  "keywords": ["relevant", "job", "or", "industry", "keywords"],\n'
+                    '  "city": "city name or null",\n'
+                    '  "industry": "industry category or null",\n'
+                    '  "summary": "one sentence: what kind of MA company fits them"\n'
+                    "}\n"
+                    f"Person's description: \"{query.strip()}\""
+                )}],
+                temperature=0,
+            )
+            raw = resp.choices[0].message.content.strip()
+            # Strip markdown code fences if the model wrapped the JSON
+            if raw.startswith("```"):
+                parts = raw.split("```")
+                raw = parts[1] if len(parts) > 1 else raw
+                if raw.startswith("json"):
+                    raw = raw[4:].strip()
+            filters = _jl.loads(raw)
+            ai_summary = filters.get("summary", "") or ""
+            extra_kws  = [k.lower() for k in (filters.get("keywords") or [])]
+            city_hint  = (filters.get("city")     or "").lower()
+            ind_hint   = (filters.get("industry") or "").lower()
+        except Exception:
+            # API unavailable or parse error — fall back to plain keyword match
+            return run_match_py(query, funded_data, yc_data, gems_data), ""
+        # Augment the original query with AI-extracted terms before scoring
+        aug = query + " " + " ".join(extra_kws)
+        if city_hint:
+            aug += " " + city_hint
+        if ind_hint:
+            aug += " " + ind_hint
+        return run_match_py(aug, funded_data, yc_data, gems_data), ai_summary
+
     # Marimo won't export underscore-prefixed names across cells — alias everything
     kpi_html       = _kpi_html
     chart_ind      = _chart_ind
@@ -471,7 +524,7 @@ def __(Counter, html_mod, get_con, json, mo):
             chart_sal, chart_fund, chart_hc, chart_yc, chart_gem,
             tbl_funded, tbl_yc, tbl_gems, tbl_hc,
             cat_css, cat_inputs, cat_labels, cat_panes,
-            dj, funded, yc, gems, run_match_py)
+            dj, funded, yc, gems, run_match_py, run_match_ai)
 
 # ── Cell 3: match text area (value read in cell 4) ───────────────────────────
 @app.cell
@@ -488,7 +541,7 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
        chart_sal, chart_fund, chart_hc, chart_yc, chart_gem,
        tbl_funded, tbl_yc, tbl_gems, tbl_hc,
        cat_css, cat_inputs, cat_labels, cat_panes,
-       funded, yc, gems, run_match_py,
+       funded, yc, gems, run_match_ai,
        match_input, mo):
 
     import html as _hm
@@ -500,7 +553,7 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
     _q = match_input.value.strip()
     _searched = len(_q) >= 3
     if _searched:
-        _results = run_match_py(_q, funded, yc, gems)
+        _results, _ai_summary = run_match_ai(_q, funded, yc, gems)
         if _results:
             def _rc(c):
                 src = c.get("src","")
@@ -517,9 +570,16 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
                         f'<div class="rc-loc">📍 {_e(city) if city else "Massachusetts"}</div>'
                         f'{_dh}{_fh}<div style="margin-top:8px">'
                         f'<span class="tag {sc}">{_e(src)}</span>{_hh}{why_tags}</div></div>')
-            _match_res_html = (
-                f'<p style="color:var(--mut);font-size:14px;margin:14px 0 10px">'
+            _summary_html = (
+                f'<p style="color:var(--blue);font-size:14px;font-weight:600;margin:14px 0 4px">'
+                f'✦ {_e(_ai_summary)}</p>'
+            ) if _ai_summary else ""
+            _count_html = (
+                f'<p style="color:var(--mut);font-size:13px;margin:0 0 10px">'
                 f'{len(_results)} best matches for &ldquo;{_e(_q)}&rdquo;</p>'
+            )
+            _match_res_html = (
+                _summary_html + _count_html +
                 f'<div class="ma-res">{"".join(_rc(r) for r in _results)}</div>'
             )
         else:

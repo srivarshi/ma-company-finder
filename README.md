@@ -38,29 +38,15 @@ All three sources are loaded into a local DuckDB database by `db/build.py`. The 
 ## Section 1 — How the Search Works
 
 ### Step 1 — AI filter extraction
-The app sends the user's description to the DeepSeek AI model via OpenRouter. The model returns a JSON object with extracted fields: keywords, city, industry, and a one-sentence summary of what kind of company fits them. This is used to build the SQL WHERE clause dynamically.
+The app sends the user's description to the DeepSeek AI model (`deepseek/deepseek-v4.1-flash-1017`) via OpenRouter. The model returns a JSON object with four fields: `keywords` (relevant industry and job terms), `city` (extracted location, or null), `industry` (best-fit sector), and `summary` (a one-sentence description of what kind of company fits the user). These are used to augment the original query before scoring companies.
 
-### Step 2 — SQL JOIN across three tables
-```sql
-SELECT
-    cb.company_name, cb.city, cb.market, cb.funding_total,
-    COUNT(j.job_id) as open_roles,
-    STRING_AGG(j.job_title) as open_positions,
-    yc.batch_year, yc.one_liner
-FROM crunchbase_companies cb
-LEFT JOIN job_postings j      ON LOWER(cb.company_name) = LOWER(j.company_name)
-LEFT JOIN yc_companies yc     ON LOWER(cb.company_name) = LOWER(yc.company_name)
-WHERE <funding_stage_condition>
-  AND <city_condition>
-  AND <keyword_condition on job title, description, category, market>
-GROUP BY cb.company_name, ...
-ORDER BY open_roles DESC
-```
+### Step 2 — Python keyword scoring across three company pools
+The augmented query — original text plus the AI-extracted keywords, city, and industry — is scored against every company in the funded (Crunchbase), YC, and hidden-gems pools. Each company earns points when query tokens appear in its name, city, market, industry, or description. Synonym groups (e.g., "fintech" also matches "payments", "banking", "financial services") multiply the score. Companies with active job postings earn a bonus. Results are sorted by score, top 12 returned.
 
-The JOIN links funded companies (Crunchbase) to their live job postings (Adzuna) and their YC profile (if any), using case-insensitive company name matching. If the keyword filter returns no results, it falls back to funding stage + city only.
+The AI summary is displayed above the results as a one-line description of what kind of company suits the user.
 
-### Step 3 — "Why It Fits" explanation
-For each matched company, the app builds a one-sentence explanation from structured data: what they do (from YC one-liner or Crunchbase market), funding signal, hiring signal, and relevance to your keywords. This runs entirely from the database — no additional API call.
+### Step 3 — Fallback
+If the OpenRouter API is unavailable or returns malformed JSON, the app falls back to the same Python keyword scoring using the original query only, with no interruption to the user.
 
 ---
 
@@ -150,7 +136,7 @@ Both return the same number, confirming the JOIN is correct.
 
 ## Section 5 — The SQL Join
 
-The core of this product is the three-way LEFT JOIN in cell 4 of `app.py` (commit `54e42e7`):
+The core of this product is the three-way LEFT JOIN in cell 2 of `app.py`:
 
 ```python
 _sql = f"""
@@ -185,26 +171,30 @@ _sql = f"""
 
 ## Section 6 — The AI Step
 
-The AI step is in cell 4 of `app.py` (commit `7bc3966`):
+The AI step is in `run_match_ai` in cell 2 of `app.py`. Every time the user types a query in the "Find my match" tab (cell 4 reads the value and calls this function), it runs:
 
 ```python
-_parse_response = _client.chat.completions.create(
+resp = openrouter_client.chat.completions.create(
     model="deepseek/deepseek-v4.1-flash-1017",
-    messages=[{"role": "user", "content": f"""
-Extract search filters from this person's description and return ONLY valid JSON:
-{{
-  "keywords": ["list", "of", "relevant", "keywords"],
-  "city": "city name or null",
-  "industry": "industry category or null",
-  "summary": "one sentence describing what kind of company fits them"
-}}
-Person's description: "{_text}"
-"""}]
+    messages=[{"role": "user", "content": (
+        "Extract search filters from this person's description "
+        "and return ONLY valid JSON with no extra text:\n"
+        "{\n"
+        '  "keywords": ["relevant", "job", "or", "industry", "keywords"],\n'
+        '  "city": "city name or null",\n'
+        '  "industry": "industry category or null",\n'
+        '  "summary": "one sentence: what kind of MA company fits them"\n'
+        "}\n"
+        f"Person's description: \"{query.strip()}\""
+    )}],
+    temperature=0,
 )
-_filters = json.loads(_parse_response.choices[0].message.content.strip())
+filters = json.loads(resp.choices[0].message.content.strip())
 ```
 
-**Why the product needs this:** A user might type *"I'm a finance major interested in fintech graduating in May"*. Without AI, a keyword search would match the word "finance" but miss that "fintech" should also search for "financial services" and "payments". The AI reads the whole description and returns structured fields — city, industry category, relevant job keywords — that the SQL can use directly. It also writes a one-line summary of what kind of company fits the user, which is displayed above the results.
+The extracted `keywords`, `city`, and `industry` are appended to the original query before Python scoring runs. The `summary` string is displayed above the results in blue.
+
+**Why the product needs this:** A user might type *"I'm a finance major interested in fintech graduating in May"*. Without AI, keyword scoring matches "finance" but misses that "fintech" should also score for "payments", "banking", and "financial services". The model reads the whole description and returns structured fields — the Python scorer then uses all of them together. It also writes a one-line summary of what kind of company fits the user.
 
 **Why DeepSeek specifically:** The OpenRouter API key provided for this course only allows the `deepseek/deepseek-v4.1-flash-1017` model. All other models are blocked by the teaching workspace guardrail.
 
@@ -212,13 +202,9 @@ _filters = json.loads(_parse_response.choices[0].message.content.strip())
 
 ## Section 7 — Going Further
 
-I tried adding an **AI-powered "Why It Fits" explanation** for each matched company. The original idea was to call the OpenRouter API for each result and have the model write a personalized sentence explaining why that company fits the user's description.
+I tried adding a per-company **AI-powered "Why It Fits" explanation** — calling OpenRouter once per result to write a personalized sentence about each company. This ran into one problem: the latency of one API call per result made the page feel slow (12 results = 12 sequential calls). I kept the single AI call at the top (which explains what kind of company fits the user overall) and left per-company explanations as future work.
 
-This ran into two problems: (1) the teaching workspace guardrail blocked every model I tried except DeepSeek, and (2) calling the API once per result made the page slow. I replaced the API call with a **template-based explanation** that builds a sentence from structured data — the YC one-liner, funding amount, number of open roles, and the first job title. For example:
-
-> *"A fintech company based in Boston — with $45M raised — actively hiring for Software Engineer and 3 more roles."*
-
-This runs instantly from the database with no API call, and it covers every result rather than just the first few. The tradeoff is that it doesn't personalize to the user's description the way a language model would.
+The match cards instead show structured signals directly — YC one-liner or Crunchbase market, funding amount, open role count, and the keyword tags that drove the match score. These render instantly from the data already loaded in memory.
 
 ---
 
@@ -226,9 +212,7 @@ This runs instantly from the database with no API call, and it covers every resu
 
 - [Marimo](https://marimo.io) — reactive Python notebook framework
 - [DuckDB](https://duckdb.org) — embedded SQL database
-- [Adzuna API](https://developer.adzuna.com) — job postings
-- [Altair](https://altair-viz.github.io) — charts
-- [Polars](https://pola.rs) — dataframes
-- [OpenRouter](https://openrouter.ai) — AI API (DeepSeek model)
+- [Adzuna API](https://developer.adzuna.com) — live job postings
+- [OpenRouter](https://openrouter.ai) — AI API gateway (DeepSeek model)
 - [Crunchbase dataset via Kaggle](https://www.kaggle.com/datasets/arindam235/startup-investments-crunchbase)
 - [YC Companies dataset via Kaggle](https://www.kaggle.com/datasets/miguelcorraljr/y-combinator-startups)
