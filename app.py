@@ -8,6 +8,7 @@ def __():
     import marimo as mo
     import duckdb
     import json
+    import html as _html_mod
     from collections import Counter
     from dotenv import load_dotenv
 
@@ -17,11 +18,11 @@ def __():
     def get_con():
         return duckdb.connect(DB_PATH, read_only=True)
 
-    return Counter, get_con, json, mo
+    return Counter, _html_mod, get_con, json, mo
 
 # ── Cell 2: data + full SPA render ──────────────────────────────────────────
 @app.cell
-def __(Counter, get_con, json, mo):
+def __(_html_mod, Counter, get_con, json, mo):
     _con = get_con()
 
     # ── KPIs ────────────────────────────────────────────────────────────────
@@ -188,22 +189,248 @@ def __(Counter, get_con, json, mo):
     }
     _dj = json.dumps(_D)
 
-    # Static KPI HTML so numbers show even if JS is blocked
-    _kpi_html = "".join(f"""
-      <div class="ma-kpi" style="--kc:{c}" onclick="goV('{go}')">
-        <div class="kpi-l">{label}</div>
-        <div class="kpi-n">{_D['kpi'][key]:,}</div>
-        <div class="kpi-d">{desc}</div>
-      </div>""" for label, key, c, go, desc in [
-        ("MA companies hiring", "companies", "var(--blue)",   "gems",   "Active on Adzuna"),
-        ("Funded companies",    "funded",    "var(--violet)", "funded", "VC-backed startups"),
-        ("Live job postings",   "postings",  "var(--teal)",   "gems",   "Via Adzuna API"),
-        ("YC startups",         "yc",        "var(--amber)",  "yc",     "Y Combinator alumni"),
+    # ════════════════════════════════════════════════════════════════════════
+    # HELPER FUNCTIONS — pure Python → HTML strings (no JS needed)
+    # ════════════════════════════════════════════════════════════════════════
+
+    def _esc(s):
+        return _html_mod.escape(str(s)) if s is not None else ""
+
+    def _bar(data, lk, vk, col="var(--blue)", fmtv=None):
+        """CSS horizontal bar chart — works without any JavaScript."""
+        if not data:
+            return "<p style='color:var(--mut);padding:16px'>No data</p>"
+        mx = max((d.get(vk) or 0) for d in data) or 1
+        fmt = fmtv or (lambda v: f"{v:,}")
+        rows = []
+        for d in data:
+            label = _esc(str(d.get(lk, ""))[:32])
+            val   = d.get(vk) or 0
+            pct   = max(1, min(90, val / mx * 90))
+            rows.append(
+                f'<div style="display:flex;align-items:center;gap:8px;margin:4px 0">'
+                f'<div style="width:138px;font-size:12px;color:var(--mut);text-align:right;'
+                f'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0">{label}</div>'
+                f'<div style="flex:1;height:18px;background:var(--line);border-radius:3px;overflow:hidden">'
+                f'<div style="width:{pct:.0f}%;height:100%;background:{col};min-width:3px"></div>'
+                f'</div>'
+                f'<div style="width:70px;font-size:12px;font-weight:600;color:var(--ink)">'
+                f'{_esc(fmt(val))}</div>'
+                f'</div>'
+            )
+        return "\n".join(rows)
+
+    def _status_tag(v, r=None):
+        v = (v or "operating").lower()
+        cfg = {
+            "operating": ("tag-g", "operating"),
+            "acquired":  ("tag-v", "acquired"),
+            "closed":    ("tag-r", "closed"),
+        }
+        cls, label = cfg.get(v, ("tag", v))
+        return f'<span class="tag {cls}">{_esc(label)}</span>'
+
+    def _hire_tag(v, r=None):
+        n = v or 0
+        if n > 0:
+            return f'<span class="tag tag-g">✓ {n} role{"s" if n != 1 else ""}</span>'
+        return '<span style="color:var(--mut)">—</span>'
+
+    def _money(v):
+        return f"${int(v):,}" if v else "—"
+
+    def _tbl(rows, cols, limit=75):
+        """Static sortable HTML table — works without JavaScript."""
+        if not rows:
+            return "<p style='color:var(--mut);padding:20px'>No data</p>"
+        hd_parts = []
+        for c in cols:
+            _cls = ' class="r"' if c.get("r") else ""
+            hd_parts.append(f'<th{_cls}>{_esc(c["h"])}</th>')
+        hd = "".join(hd_parts)
+        bd = ""
+        for row in rows[:limit]:
+            bd += "<tr>"
+            for c in cols:
+                _cls = ' class="r"' if c.get("r") else ""
+                v = row.get(c["k"])
+                if "fmt" in c:
+                    cell = c["fmt"](v, row)
+                else:
+                    cell = _esc(str(v) if v is not None else "—")
+                bd += f"<td{_cls}>{cell}</td>"
+            bd += "</tr>"
+        return (
+            f'<div class="tbl-wrap">'
+            f'<table><thead><tr>{hd}</tr></thead>'
+            f'<tbody>{bd}</tbody></table></div>'
+        )
+
+    # ── Pre-generate chart HTML ──────────────────────────────────────────────
+    _chart_ind       = _bar(_ind,                    "name",   "postings",    "var(--blue)",   lambda v: f"{v:,} jobs")
+    _chart_ind_co    = _bar(_ind,                    "name",   "companies",   "var(--teal)",   lambda v: f"{v:,} cos")
+    _chart_city_co   = _bar(_city,                   "name",   "companies",   "var(--teal)",   lambda v: f"{v:,} cos")
+    _chart_city_post = _bar(_city,                   "name",   "postings",    "var(--violet)", lambda v: f"{v:,} jobs")
+    _chart_sal       = _bar(_sal,                    "city",   "avg",         "var(--amber)",  lambda v: f"${v//1000}k")
+    _chart_fund      = _bar(_top_funded,             "name",   "funding_raw", "var(--violet)", lambda v: f"${v/1e6:.1f}M")
+    _chart_hc        = _bar(_D["hc_chart"],          "name",   "roles",       "var(--teal)",   lambda v: f"{v:,} roles")
+    _chart_yc        = _bar(_yc_chart,               "ind",    "total",       "var(--blue)",   lambda v: f"{v:,}")
+    _chart_gem       = _bar(_gems,                   "name",   "salary",      "var(--blue)",   lambda v: f"${v//1000}k" if v else "—")
+
+    # ── Pre-generate table HTML ──────────────────────────────────────────────
+    _tbl_funded = _tbl(_funded, [
+        {"h": "Company",  "k": "name"},
+        {"h": "City",     "k": "city"},
+        {"h": "Market",   "k": "market"},
+        {"h": "Funding",  "k": "funding",  "r": True},
+        {"h": "Founded",  "k": "founded",  "r": True},
+        {"h": "Status",   "k": "status",   "fmt": _status_tag},
+        {"h": "Hiring",   "k": "roles",    "r": True, "fmt": _hire_tag},
     ])
 
-    # ── SPA HTML ─────────────────────────────────────────────────────────────
+    _tbl_yc = _tbl(_yc, [
+        {"h": "Company",      "k": "name"},
+        {"h": "City",         "k": "city"},
+        {"h": "Industry",     "k": "industry"},
+        {"h": "Batch",        "k": "batch",   "r": True},
+        {"h": "Team",         "k": "team",    "r": True},
+        {"h": "What they do", "k": "liner"},
+        {"h": "Hiring",       "k": "roles",   "r": True, "fmt": _hire_tag},
+    ])
+
+    _tbl_gems = _tbl(_gems, [
+        {"h": "Company",    "k": "name"},
+        {"h": "City",       "k": "city"},
+        {"h": "Roles",      "k": "roles",    "r": True},
+        {"h": "Industries", "k": "industries"},
+        {"h": "Avg salary", "k": "salary",   "r": True,
+         "fmt": lambda v, r: f"${int(v):,}" if v else "—"},
+    ])
+
+    _tbl_hc = _tbl(
+        [{"name": r[0], "city": r[1], "roles": r[2],
+          "sal_min": int(r[3]) if r[3] else 0,
+          "sal_max": int(r[4]) if r[4] else 0} for r in _hc_rows],
+        [
+            {"h": "Company",   "k": "name"},
+            {"h": "City",      "k": "city"},
+            {"h": "Roles",     "k": "roles",   "r": True},
+            {"h": "Sal min",   "k": "sal_min", "r": True,
+             "fmt": lambda v, r: f"${int(v):,}" if v else "—"},
+            {"h": "Sal max",   "k": "sal_max", "r": True,
+             "fmt": lambda v, r: f"${int(v):,}" if v else "—"},
+        ]
+    )
+
+    # ── Pre-compute match categories ─────────────────────────────────────────
+    _mpool = []
+    for _r in _funded[:100]:
+        _mpool.append({"src": "Funded", **_r, "liner": "", "industries": ""})
+    for _r in _yc[:80]:
+        _mpool.append({"src": "YC", **_r, "market": "", "industries": ""})
+    for _r in _gems:
+        _mpool.append({"src": "Gem", **_r, "market": "", "liner": ""})
+
+    _mcat_def = [
+        ("Healthtech",   ["health", "medical", "biotech", "pharma", "clinical", "therapeutics", "wellness"]),
+        ("Fintech",      ["finance", "financial", "fintech", "payments", "banking", "insurance", "credit"]),
+        ("AI & Data",    ["ai", "machine", "data", "analytics", "automation", "intelligence", "ml"]),
+        ("Software",     ["software", "saas", "cloud", "security", "platform", "devops", "infrastructure"]),
+        ("Sales & Mktg", ["sales", "marketing", "growth", "revenue", "advertising", "media"]),
+    ]
+    _mcats = {}
+    for _cname, _kws in _mcat_def:
+        _hits = []
+        for _r in _mpool:
+            _text = " ".join([
+                _r.get("market","") or "",
+                _r.get("industry","") or "",
+                _r.get("liner","") or "",
+                _r.get("industries","") or "",
+                _r.get("name","") or "",
+            ]).lower()
+            if any(_kw in _text for _kw in _kws):
+                _hits.append(_r)
+        _hits.sort(key=lambda x: (-x.get("roles", 0), x["name"]))
+        _mcats[_cname] = _hits[:8]
+
+    def _match_cards(companies):
+        if not companies:
+            return "<p style='color:var(--mut);padding:16px'>No matches found</p>"
+        cards = []
+        for c in companies:
+            src = c.get("src", "")
+            src_cls = {"Funded": "tag-v", "YC": "tag-a", "Gem": "tag-g"}.get(src, "tag")
+            city = c.get("city", "") or ""
+            roles = c.get("roles", 0) or 0
+            desc = c.get("liner","") or c.get("market","") or c.get("industries","") or ""
+            desc = desc[:60]
+            funding = c.get("funding", "")
+            # Build optional fragments without backslash-in-fstring (Python 3.10 compat)
+            _loc    = _esc(city) if city else "Massachusetts"
+            _desc_h = f'<div class="rc-meta">{_esc(desc)}</div>' if desc else ""
+            _fund_h = f'<div class="rc-meta">💰 ${_esc(funding)} raised</div>' if funding else ""
+            _hire_h = f'<span class="tag tag-g">✓ {roles} role{"s" if roles != 1 else ""}</span>' if roles > 0 else ""
+            cards.append(
+                f'<div class="ma-rc">'
+                f'<div class="rc-name">{_esc(c["name"])}</div>'
+                f'<div class="rc-loc">📍 {_loc}</div>'
+                f'{_desc_h}'
+                f'{_fund_h}'
+                f'<div style="margin-top:8px">'
+                f'<span class="tag {src_cls}">{_esc(src)}</span>'
+                f'{_hire_h}'
+                f'</div>'
+                f'</div>'
+            )
+        return "\n".join(cards)
+
+    # Build category panes
+    _cat_ids   = ["c-he", "c-fi", "c-ai", "c-sw", "c-sm"]
+    _cat_names = [n for n, _ in _mcat_def]
+
+    _cat_inputs = "".join(
+        f'<input type="radio" name="ma-cat" id="{cid}"{" checked" if i == 0 else ""}>\n'
+        for i, cid in enumerate(_cat_ids)
+    )
+    _cat_labels = "".join(
+        f'<label for="{cid}" class="ma-catl">{_esc(cname)}</label>\n'
+        for cname, cid in zip(_cat_names, _cat_ids)
+    )
+    _cat_panes = "".join(
+        f'<div id="cp-{cid}" class="ma-catpane">'
+        f'<div class="ma-res">{_match_cards(_mcats[cname])}</div>'
+        f'</div>\n'
+        for cname, cid in zip(_cat_names, _cat_ids)
+    )
+    # CSS for category selectors
+    _cat_css = "".join(
+        f"#{cid}:checked~#cp-{cid}{{display:block;}}"
+        f"#{cid}:checked~.ma-catbar label[for='{cid}']{{background:var(--blue);color:#fff;}}"
+        for cid in _cat_ids
+    )
+
+    # ── KPI HTML (static) ────────────────────────────────────────────────────
+    _kpi_html = "".join(
+        f'<div class="ma-kpi" style="--kc:{c}">'
+        f'<div class="kpi-l">{label}</div>'
+        f'<div class="kpi-n">{_D["kpi"][key]:,}</div>'
+        f'<div class="kpi-d">{desc}</div>'
+        f'</div>'
+        for label, key, c, desc in [
+            ("MA companies hiring", "companies", "var(--blue)",   "Active on Adzuna"),
+            ("Funded companies",    "funded",    "var(--violet)", "VC-backed startups"),
+            ("Live job postings",   "postings",  "var(--teal)",   "Via Adzuna API"),
+            ("YC startups",         "yc",        "var(--amber)",  "Y Combinator alumni"),
+        ]
+    )
+
+    # ════════════════════════════════════════════════════════════════════════
+    # SPA HTML — tabs via CSS radio buttons, charts via CSS bars
+    # ════════════════════════════════════════════════════════════════════════
     mo.Html(f"""
 <style>
+/* ── Design tokens ───────────────────────────────────────────────────────── */
 .ma{{
   --bg:#f6f7fb;--card:#fff;--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;
   --blue:#2563eb;--teal:#0d9488;--violet:#7c3aed;--amber:#d97706;
@@ -217,8 +444,46 @@ def __(Counter, get_con, json, mo):
   --bg:#0b1020;--card:#131a2e;--ink:#e8ecf8;--mut:#93a0bd;
   --line:#24304d;--soft:#1b2547;--sh:none;
 }}
-/* header */
-.ma-hdr{{
+@media(prefers-color-scheme:dark){{
+  .ma:not(.light){{
+    --bg:#0b1020;--card:#131a2e;--ink:#e8ecf8;--mut:#93a0bd;
+    --line:#24304d;--soft:#1b2547;--sh:none;
+  }}
+}}
+
+/* ── Tab radio inputs: visually hidden ──────────────────────────────────── */
+.ma>input[type=radio]{{
+  position:absolute;opacity:0;pointer-events:none;width:0;height:0;
+}}
+
+/* ── Tab content: all hidden by default, except overview ────────────────── */
+.ma-view{{display:none;padding:20px 0 60px;}}
+#v-overview{{display:block;}}
+
+/* Show the targeted view based on checked radio */
+#t-ov:checked~main #v-overview{{display:block;}}
+#t-ma:checked~main #v-match{{display:block;}}
+#t-fu:checked~main #v-funded{{display:block;}}
+#t-yc:checked~main #v-yc{{display:block;}}
+#t-ge:checked~main #v-gems{{display:block;}}
+
+/* Hide overview when another tab is selected */
+#t-ma:checked~main #v-overview,
+#t-fu:checked~main #v-overview,
+#t-yc:checked~main #v-overview,
+#t-ge:checked~main #v-overview{{display:none;}}
+
+/* Active nav label highlight */
+#t-ov:checked~header label[for="t-ov"],
+#t-ma:checked~header label[for="t-ma"],
+#t-fu:checked~header label[for="t-fu"],
+#t-yc:checked~header label[for="t-yc"],
+#t-ge:checked~header label[for="t-ge"]{{
+  background:var(--blue);color:#fff;
+}}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+.ma header{{
   position:sticky;top:0;z-index:50;
   background:color-mix(in srgb,var(--bg) 88%,transparent);
   backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
@@ -233,82 +498,65 @@ def __(Counter, get_con, json, mo):
 }}
 .ma-brand small{{display:block;font-weight:400;color:var(--mut);font-size:12px;}}
 .ma-nav{{display:flex;gap:3px;flex-wrap:wrap;margin-left:auto;}}
-.ma-nav a{{
+.ma-nav label{{
   padding:7px 13px;border-radius:8px;color:var(--mut);
   font-weight:600;font-size:14px;cursor:pointer;
-  transition:background .12s,color .12s;text-decoration:none;
+  transition:background .12s,color .12s;
 }}
-.ma-nav a:hover{{color:var(--ink);background:var(--soft)}}
-.ma-nav a.on{{background:var(--blue);color:#fff}}
+.ma-nav label:hover{{color:var(--ink);background:var(--soft)}}
 .ma-theme{{
   border:1px solid var(--line);background:var(--card);color:var(--ink);
   border-radius:8px;padding:6px 10px;font-size:14px;cursor:pointer;
   transition:background .12s;margin-left:4px;
 }}
 .ma-theme:hover{{background:var(--soft)}}
-/* views */
-.ma-main{{padding:0 0 60px;}}
-.ma-view{{display:none;padding:0;}}
-.ma-view.on{{display:block;}}
+
+/* ── Main content ───────────────────────────────────────────────────────── */
+.ma-main{{padding:0 0 20px;}}
 .ma-h1{{font-size:28px;font-weight:750;letter-spacing:-.02em;margin:28px 0 4px;}}
 .ma-sub{{color:var(--mut);font-size:14px;margin:0 0 20px;}}
-/* KPI cards */
+
+/* ── KPI cards ──────────────────────────────────────────────────────────── */
 .ma-kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:20px;}}
 .ma-kpi{{
   background:var(--card);border:1px solid var(--line);border-radius:14px;
   padding:18px 20px;box-shadow:var(--sh);position:relative;overflow:hidden;
-  cursor:pointer;transition:transform .15s;
 }}
-.ma-kpi:hover{{transform:translateY(-2px);}}
 .ma-kpi::before{{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--kc,var(--blue));}}
 .kpi-l{{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:600;}}
 .kpi-n{{font-size:34px;font-weight:750;letter-spacing:-.02em;margin:4px 0 2px;line-height:1;}}
 .kpi-d{{font-size:13px;color:var(--mut);}}
-/* charts */
+
+/* ── Chart cards ────────────────────────────────────────────────────────── */
 .ma-charts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;margin-top:14px;}}
 .ma-cc{{
   background:var(--card);border:1px solid var(--line);border-radius:14px;
   padding:18px 18px 14px;box-shadow:var(--sh);
 }}
-.ma-cchd{{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px;flex-wrap:wrap;}}
+.ma-cchd{{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:12px;flex-wrap:wrap;}}
 .ma-cchd b{{font-size:15px;}}
 .ma-cchd span{{color:var(--mut);font-size:13px;display:block;}}
-.seg{{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;}}
-.seg button{{
-  border:0;background:transparent;color:var(--mut);
-  padding:5px 10px;font:inherit;font-size:13px;cursor:pointer;
-}}
-.seg button.on{{background:var(--blue);color:#fff;}}
-/* tables */
-.tbl-tools{{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;}}
-.tbl-tools input[type=search]{{
-  flex:1;min-width:200px;max-width:340px;
-  border:1px solid var(--line);background:var(--bg);color:var(--ink);
-  border-radius:10px;padding:9px 13px;font:inherit;font-size:14px;
-}}
-.tbl-tools input[type=search]:focus{{outline:2px solid var(--blue);outline-offset:1px;}}
-.tbl-tools label{{font-size:14px;display:flex;gap:6px;align-items:center;cursor:pointer;color:var(--ink);}}
-.tbl-cnt{{font-size:13px;color:var(--mut);margin-left:auto;}}
+.chart-css{{overflow:hidden;}}
+
+/* ── Tables ─────────────────────────────────────────────────────────────── */
 .tbl-wrap{{overflow:auto;max-height:580px;border:1px solid var(--line);border-radius:12px;}}
 .ma table{{border-collapse:collapse;width:100%;font-size:14px;background:var(--card);}}
 .ma thead th{{
   position:sticky;top:0;background:var(--card);text-align:left;
   padding:10px 12px;border-bottom:1px solid var(--line);
-  color:var(--mut);font-size:12px;text-transform:uppercase;
-  letter-spacing:.04em;cursor:pointer;white-space:nowrap;
-  user-select:none;
+  color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em;
+  white-space:nowrap;user-select:none;
 }}
-.ma thead th:hover{{color:var(--ink);}}
 .ma tbody td{{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--ink);}}
 .ma tbody tr:last-child td{{border-bottom:none;}}
 .ma tbody tr:hover td{{background:var(--soft);}}
 .ma td.r,.ma th.r{{text-align:right;}}
-/* tags */
+
+/* ── Tags ───────────────────────────────────────────────────────────────── */
 .tag{{
   display:inline-block;font-size:11px;font-weight:650;
   padding:2px 8px;border-radius:99px;
-  background:var(--soft);color:var(--blue);
-  margin:3px 2px 0 0;
+  background:var(--soft);color:var(--blue);margin:2px 2px 0 0;
 }}
 .tag-g{{background:#dcfce7;color:#166534;}}
 .tag-v{{background:#ede9fe;color:#6d28d9;}}
@@ -317,7 +565,8 @@ def __(Counter, get_con, json, mo):
 .ma.dark .tag-g{{background:#14532d;color:#bbf7d0;}}
 .ma.dark .tag-v{{background:#3b1a73;color:#ddd6fe;}}
 .ma.dark .tag-a{{background:#5b3a07;color:#fde68a;}}
-/* match */
+
+/* ── Match tab ──────────────────────────────────────────────────────────── */
 .ma-scard{{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:var(--sh);}}
 .ma-scard textarea{{
   width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink);
@@ -337,94 +586,169 @@ def __(Counter, get_con, json, mo):
   transition:filter .12s;
 }}
 .ma-btn:hover{{filter:brightness(1.08);}}
-/* result cards */
-.ma-res{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:14px;}}
+
+/* ── Category tabs (inside match) ──────────────────────────────────────── */
+.ma>input[type=radio].ma-cat-r{{
+  position:absolute;opacity:0;pointer-events:none;width:0;height:0;
+}}
+#v-match input[type=radio]{{
+  position:absolute;opacity:0;pointer-events:none;width:0;height:0;
+}}
+.ma-catbar{{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0 10px;}}
+.ma-catl{{
+  padding:7px 14px;border-radius:8px;border:1px solid var(--line);
+  color:var(--mut);font-size:13px;font-weight:600;cursor:pointer;
+  transition:background .12s,color .12s,border-color .12s;background:var(--card);
+}}
+.ma-catl:hover{{border-color:var(--blue);color:var(--blue);}}
+.ma-catpane{{display:none;}}
+{_cat_css}
+
+/* ── Result cards ───────────────────────────────────────────────────────── */
+.ma-res{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:4px;}}
 .ma-rc{{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--card);box-shadow:var(--sh);transition:box-shadow .15s;}}
 .ma-rc:hover{{box-shadow:0 4px 20px rgba(15,23,42,.12);}}
 .rc-name{{font-size:15px;font-weight:700;margin:0 0 2px;}}
 .rc-loc{{color:var(--mut);font-size:13px;margin-bottom:6px;}}
 .rc-meta{{color:var(--mut);font-size:13px;margin-top:2px;}}
-/* mobile */
-@media(max-width:600px){{
+
+/* ── Mobile ─────────────────────────────────────────────────────────────── */
+@media(max-width:640px){{
   .ma-charts{{grid-template-columns:1fr;}}
   .ma-kpis{{grid-template-columns:repeat(2,1fr);}}
-  .ma-nav a{{padding:6px 9px;font-size:13px;}}
+  .ma-nav label{{padding:6px 9px;font-size:13px;}}
   .ma-h1{{font-size:22px;}}
-  .tbl-cnt{{display:none;}}
+  .ma-cc{{padding:14px 12px 10px;}}
 }}
 </style>
 
 <div class="ma" id="maRoot">
-<header class="ma-hdr">
+
+<!-- ── Tab radio inputs (must be direct children of .ma, before header & main) ── -->
+<input type="radio" name="ma-tab" id="t-ov" checked>
+<input type="radio" name="ma-tab" id="t-ma">
+<input type="radio" name="ma-tab" id="t-fu">
+<input type="radio" name="ma-tab" id="t-yc">
+<input type="radio" name="ma-tab" id="t-ge">
+
+<!-- ── Header ───────────────────────────────────────────────────────────── -->
+<header>
   <div class="ma-bar">
     <div class="ma-brand">
       <div class="ma-logo">MA</div>
       <div>MA Company Finder<small>Massachusetts startup intelligence</small></div>
     </div>
     <nav class="ma-nav">
-      <a class="on" onclick="goV('overview',this)">Overview</a>
-      <a onclick="goV('match',this)">Find my match</a>
-      <a onclick="goV('funded',this)">Funded</a>
-      <a onclick="goV('yc',this)">YC startups</a>
-      <a onclick="goV('gems',this)">Hidden gems</a>
+      <label for="t-ov">Overview</label>
+      <label for="t-ma">Find my match</label>
+      <label for="t-fu">Funded</label>
+      <label for="t-yc">YC startups</label>
+      <label for="t-ge">Hidden gems</label>
     </nav>
     <button class="ma-theme" id="themeBtn" onclick="toggleDark()" title="Toggle dark mode">🌙</button>
   </div>
 </header>
+
+<!-- ── Main ─────────────────────────────────────────────────────────────── -->
 <main class="ma-main">
 
-<!-- OVERVIEW -->
-<div id="v-overview" class="ma-view on">
+<!-- ════ OVERVIEW ════════════════════════════════════════════════════════ -->
+<div id="v-overview" class="ma-view">
   <h1 class="ma-h1">The Massachusetts hiring landscape</h1>
-  <p class="ma-sub">Who is hiring, where, and how much they pay. Click a card to jump to its section.</p>
-  <div class="ma-kpis" id="kpiGrid">{_kpi_html}</div>
-  <div class="ma-charts">
-    <div class="ma-cc">
-      <div class="ma-cchd">
-        <div><b>Industries hiring</b><span>Top 12 by job postings</span></div>
-        <div class="seg" id="indSeg">
-          <button class="on" data-m="postings" onclick="setInd(this)">Postings</button>
-          <button data-m="companies" onclick="setInd(this)">Companies</button>
-          <button data-m="per" onclick="setInd(this)">Per company</button>
-        </div>
-      </div>
-      <div style="position:relative;height:340px"><canvas id="cInd"></canvas></div>
-    </div>
-    <div class="ma-cc">
-      <div class="ma-cchd">
-        <div><b>Top cities</b><span>Hover to compare</span></div>
-        <div class="seg" id="citySeg">
-          <button class="on" data-m="both" onclick="setCity(this)">Both</button>
-          <button data-m="companies" onclick="setCity(this)">Companies</button>
-          <button data-m="postings" onclick="setCity(this)">Postings</button>
-        </div>
-      </div>
-      <div style="position:relative;height:340px"><canvas id="cCity"></canvas></div>
-    </div>
-    <div class="ma-cc">
-      <div class="ma-cchd"><div><b>Healthcare salaries by city</b><span>Average minimum salary</span></div></div>
-      <div style="position:relative;height:300px"><canvas id="cSal"></canvas></div>
-    </div>
-    <div class="ma-cc">
-      <div class="ma-cchd"><div><b>Largest funding rounds</b><span>Top 10 funded companies · $M</span></div></div>
-      <div style="position:relative;height:300px"><canvas id="cFund"></canvas></div>
-    </div>
-    <div class="ma-cc">
-      <div class="ma-cchd"><div><b>Healthcare hiring leaders</b><span>Open roles per company</span></div></div>
-      <div style="position:relative;height:300px"><canvas id="cHC"></canvas></div>
-    </div>
-    <div class="ma-cc">
-      <div class="ma-cchd"><div><b>YC startups by industry</b><span>Hiring companies highlighted</span></div></div>
-      <div style="position:relative;height:300px"><canvas id="cYC"></canvas></div>
-    </div>
-  </div>
-</div>
+  <p class="ma-sub">Who is hiring, where, and how much they pay.</p>
 
-<!-- MATCH -->
+  <!-- KPIs -->
+  <div class="ma-kpis" id="kpiGrid">{_kpi_html}</div>
+
+  <!-- Charts grid -->
+  <div class="ma-charts">
+
+    <!-- Industries by postings -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Industries hiring</b><span>Top 12 · job postings</span></div>
+      </div>
+      <div class="chart-css" id="chartInd">{_chart_ind}</div>
+    </div>
+
+    <!-- Industries by companies -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Industries by companies</b><span>Unique employers per sector</span></div>
+      </div>
+      <div class="chart-css" id="chartIndCo">{_chart_ind_co}</div>
+    </div>
+
+    <!-- Top cities by companies -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Top cities — companies</b><span>Unique employers</span></div>
+      </div>
+      <div class="chart-css" id="chartCityCo">{_chart_city_co}</div>
+    </div>
+
+    <!-- Top cities by postings -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Top cities — job postings</b><span>Total live listings</span></div>
+      </div>
+      <div class="chart-css" id="chartCityPost">{_chart_city_post}</div>
+    </div>
+
+    <!-- Healthcare salaries -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Healthcare salaries by city</b><span>Average minimum salary</span></div>
+      </div>
+      <div class="chart-css" id="chartSal">{_chart_sal}</div>
+    </div>
+
+    <!-- Largest funding rounds -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Largest funding rounds</b><span>Top 10 VC-backed companies · $M</span></div>
+      </div>
+      <div class="chart-css" id="chartFund">{_chart_fund}</div>
+    </div>
+
+    <!-- Healthcare hiring leaders -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>Healthcare hiring leaders</b><span>Open roles per company</span></div>
+      </div>
+      <div class="chart-css" id="chartHC">{_chart_hc}</div>
+    </div>
+
+    <!-- YC by industry -->
+    <div class="ma-cc">
+      <div class="ma-cchd">
+        <div><b>YC startups by industry</b><span>All in dataset</span></div>
+      </div>
+      <div class="chart-css" id="chartYC">{_chart_yc}</div>
+    </div>
+
+  </div><!-- /ma-charts -->
+</div><!-- /v-overview -->
+
+<!-- ════ MATCH ════════════════════════════════════════════════════════════ -->
 <div id="v-match" class="ma-view">
   <h1 class="ma-h1">Find the startup that fits you</h1>
-  <p class="ma-sub">Describe your background and interests. Matching works across funded companies, YC startups, and hidden gems.</p>
-  <div class="ma-scard">
+  <p class="ma-sub">Browse by interest category, or use the AI search below.</p>
+
+  <!-- Category radio inputs (inside v-match, siblings of catbar & panes) -->
+  {_cat_inputs}
+
+  <!-- Category labels -->
+  <div class="ma-catbar">
+    {_cat_labels}
+  </div>
+
+  <!-- Category result panes -->
+  {_cat_panes}
+
+  <!-- JS-enhanced free-text search (shown as enhancement if JS loads) -->
+  <div class="ma-scard" style="margin-top:28px">
+    <p style="font-weight:600;margin-bottom:10px">Or search by description</p>
     <textarea id="matchQ" rows="3" placeholder="e.g. I am a data analytics major at Babson interested in healthtech or fintech, looking for a funded startup in Boston"></textarea>
     <div class="ma-chips" id="matchChips"></div>
     <button class="ma-btn" onclick="runMatch()">Find my matches</button>
@@ -432,91 +756,83 @@ def __(Counter, get_con, json, mo):
   </div>
 </div>
 
-<!-- FUNDED -->
+<!-- ════ FUNDED ═══════════════════════════════════════════════════════════ -->
 <div id="v-funded" class="ma-view">
   <h1 class="ma-h1">Funded MA companies</h1>
-  <p class="ma-sub">1,969 VC-backed companies · 100 shown here with hiring ones first. Click any column header to sort.</p>
-  <div id="tFunded"></div>
+  <p class="ma-sub">1,969 VC-backed companies · 75 shown · hiring ones listed first.</p>
+  <div id="tFunded">{_tbl_funded}</div>
 </div>
 
-<!-- YC -->
+<!-- ════ YC ═══════════════════════════════════════════════════════════════ -->
 <div id="v-yc" class="ma-view">
   <h1 class="ma-h1">Y Combinator startups</h1>
-  <p class="ma-sub">5,792 YC alumni in the dataset · 100 shown. Search or filter to find hiring ones.</p>
-  <div id="tYC"></div>
+  <p class="ma-sub">5,792 YC alumni in the dataset · 75 shown · hiring ones listed first.</p>
+  <div id="tYC">{_tbl_yc}</div>
 </div>
 
-<!-- GEMS -->
+<!-- ════ GEMS ══════════════════════════════════════════════════════════════ -->
 <div id="v-gems" class="ma-view">
   <h1 class="ma-h1">Boston hidden gems</h1>
   <p class="ma-sub">Small companies with 1–8 open roles and above-average pay — less competition, great upside.</p>
+
   <div class="ma-charts" style="margin-bottom:16px">
     <div class="ma-cc" style="grid-column:1/-1">
-      <div class="ma-cchd"><div><b>Avg salary at each gem company</b><span>Dollars per year</span></div></div>
-      <div style="position:relative;height:320px"><canvas id="cGem"></canvas></div>
+      <div class="ma-cchd">
+        <div><b>Avg salary at each gem company</b><span>Dollars per year</span></div>
+      </div>
+      <div class="chart-css" id="chartGem">{_chart_gem}</div>
     </div>
   </div>
-  <div id="tGems"></div>
+
+  <div id="tGems">{_tbl_gems}</div>
+
   <h2 style="font-size:18px;font-weight:700;margin:28px 0 8px">Healthcare &amp; nursing employers</h2>
   <p style="color:var(--mut);font-size:14px;margin:0 0 12px">Top 20 healthcare companies hiring in MA</p>
-  <div id="tHC"></div>
+  <div id="tHC">{_tbl_hc}</div>
 </div>
 
 </main>
-</div>
+</div><!-- /ma -->
 
 <script>
+/* ── JavaScript enhancement — if Marimo blocks this, the CSS static version works ── */
 const D = {_dj};
 
 const $  = id => document.getElementById(id);
 const $$ = sel => [...document.querySelectorAll(sel)];
-const root = () => $('maRoot');
-const cv  = n => getComputedStyle(root()).getPropertyValue(n).trim();
+function root() {{ return $('maRoot'); }}
+const cv  = n => root() ? getComputedStyle(root()).getPropertyValue(n).trim() : '';
 const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
 const money = n => '$' + Number(n).toLocaleString('en-US');
-const fmtFnd = (raw, fmt) => fmt ? '$' + fmt : '—';
 const fmtSal = v => v ? money(v) : 'N/A';
 
-/* dark mode */
+/* dark mode toggle */
 function toggleDark() {{
-  root().classList.toggle('dark');
-  $('themeBtn').textContent = root().classList.contains('dark') ? '☀️' : '🌙';
-  setTimeout(() => {{
-    Object.values(CHARTS).forEach(c => c.destroy());
-    CHARTS = {{}};
-    if (CURRENT === 'overview') drawOverview();
-    if (CURRENT === 'gems')     drawGems();
-  }}, 60);
+  const r = root(); if (!r) return;
+  r.classList.toggle('dark'); r.classList.toggle('light');
+  const btn = $('themeBtn');
+  if (btn) btn.textContent = r.classList.contains('dark') ? '☀️' : '🌙';
 }}
-if (window.matchMedia && window.matchMedia('(prefers-color-scheme:dark)').matches) {{
-  root().classList.add('dark');
-  setTimeout(() => {{ if ($('themeBtn')) $('themeBtn').textContent = '☀️'; }}, 0);
-}}
+/* Sync dark mode button with prefers-color-scheme on load */
+(function() {{
+  const r = root(); if (!r) return;
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme:dark)').matches) {{
+    r.classList.add('dark');
+    setTimeout(() => {{ if ($('themeBtn')) $('themeBtn').textContent = '☀️'; }}, 0);
+  }}
+}})();
 
-/* routing */
-let CURRENT = 'overview';
-function goV(v, el) {{
-  $$('.ma-view').forEach(x => x.classList.remove('on'));
-  const target = $('v-' + v);
-  if (target) target.classList.add('on');
-  $$('.ma-nav a').forEach(a => a.classList.remove('on'));
-  if (el) el.classList.add('on');
-  CURRENT = v;
-  window.scrollTo(0, 0);
-  if (v === 'overview') {{ if (window.Chart) drawOverview(); else setTimeout(drawOverview, 300); }}
-  if (v === 'gems')     {{ if (window.Chart) drawGems();    else setTimeout(drawGems, 300); }}
-}}
-
-/* KPI count-up */
-function buildKPIs() {{
+/* KPI count-up animation (replaces static numbers) */
+function animateKPIs() {{
   const kpis = [
-    {{l:'MA companies hiring', n:D.kpi.companies, d:'Active on Adzuna',    c:'var(--blue)',   go:'gems'}},
-    {{l:'Funded companies',    n:D.kpi.funded,    d:'VC-backed startups',  c:'var(--violet)', go:'funded'}},
-    {{l:'Live job postings',   n:D.kpi.postings,  d:'Via Adzuna API',      c:'var(--teal)',   go:'gems'}},
-    {{l:'YC startups',         n:D.kpi.yc,        d:'Y Combinator alumni', c:'var(--amber)',  go:'yc'}},
+    {{l:'MA companies hiring', n:D.kpi.companies, d:'Active on Adzuna',    c:'var(--blue)'}},
+    {{l:'Funded companies',    n:D.kpi.funded,    d:'VC-backed startups',  c:'var(--violet)'}},
+    {{l:'Live job postings',   n:D.kpi.postings,  d:'Via Adzuna API',      c:'var(--teal)'}},
+    {{l:'YC startups',         n:D.kpi.yc,        d:'Y Combinator alumni', c:'var(--amber)'}},
   ];
-  $('kpiGrid').innerHTML = kpis.map(k =>
-    `<div class="ma-kpi" style="--kc:${{k.c}}" onclick="goV('${{k.go}}')">
+  const grid = $('kpiGrid'); if (!grid) return;
+  grid.innerHTML = kpis.map(k =>
+    `<div class="ma-kpi" style="--kc:${{k.c}}">
        <div class="kpi-l">${{k.l}}</div>
        <div class="kpi-n" data-n="${{k.n}}">0</div>
        <div class="kpi-d">${{k.d}}</div>
@@ -533,121 +849,36 @@ function buildKPIs() {{
   }});
 }}
 
-/* charts */
-let CHARTS = {{}}, indMode = 'postings', cityMode = 'both';
-function mkC(id, cfg) {{
-  if (CHARTS[id]) CHARTS[id].destroy();
-  const c = $(id); if (!c) return;
-  CHARTS[id] = new Chart(c, cfg);
+/* Table enhancement with search + sort */
+function statusTag(v) {{
+  if (!v || v === 'operating') return '<span class="tag tag-g">operating</span>';
+  if (v === 'acquired') return '<span class="tag tag-v">acquired</span>';
+  if (v === 'closed')   return '<span class="tag tag-r">closed</span>';
+  return '<span class="tag">' + esc(v) + '</span>';
 }}
-function baseOpts(horiz = true) {{
-  const mut = cv('--mut'), line = cv('--line');
-  return {{
-    responsive: true, maintainAspectRatio: false,
-    indexAxis: horiz ? 'y' : 'x',
-    plugins: {{ legend: {{ labels: {{ color: mut, boxWidth: 12 }} }} }},
-    scales: {{
-      x: {{ ticks: {{ color: mut }}, grid: {{ color: horiz ? line : 'transparent' }} }},
-      y: {{ ticks: {{ color: mut }}, grid: {{ color: horiz ? 'transparent' : line }} }},
-    }}
-  }};
+function hireTag(n) {{
+  return +n > 0 ? `<span class="tag tag-g">✓ ${{n}} role${{n == 1 ? '' : 's'}}</span>` : '<span style="color:var(--mut)">—</span>';
 }}
+function fmtFnd(raw, fmt) {{ return fmt ? '$' + fmt : '—'; }}
 
-function drawInd() {{
-  const per = indMode === 'per';
-  const data = D.ind.map(r => per ? +(r.postings / r.companies).toFixed(1) : (indMode === 'companies' ? r.companies : r.postings));
-  const idx = D.ind.map((_, i) => i).sort((a, b) => data[b] - data[a]);
-  const o = baseOpts(true);
-  o.plugins.legend = {{ display: false }};
-  o.plugins.tooltip = {{ callbacks: {{ afterLabel: c => {{
-    const r = D.ind[idx[c.dataIndex]];
-    return `${{r.postings}} postings · ${{r.companies}} cos · ${{(r.postings/r.companies).toFixed(1)}} per co`;
-  }} }} }};
-  mkC('cInd', {{
-    type: 'bar',
-    data: {{
-      labels: idx.map(i => D.ind[i].name.replace(/ Jobs$/, '').replace('PR, Advertising & Marketing', 'Mktg & PR').replace('Healthcare & Nursing', 'Healthcare')),
-      datasets: [{{ data: idx.map(i => data[i]), backgroundColor: cv('--blue'), borderRadius: 5 }}]
-    }},
-    options: o
-  }});
-}}
-function setInd(btn) {{
-  $$('#indSeg button').forEach(b => b.classList.remove('on'));
-  btn.classList.add('on'); indMode = btn.dataset.m; drawInd();
-}}
-
-function drawCity() {{
-  const o = baseOpts(true); const ds = [];
-  if (cityMode !== 'postings')  ds.push({{ label: 'Companies', data: D.city.map(r => r.companies), backgroundColor: cv('--teal'),   borderRadius: 4 }});
-  if (cityMode !== 'companies') ds.push({{ label: 'Postings',  data: D.city.map(r => r.postings),  backgroundColor: cv('--violet'), borderRadius: 4 }});
-  mkC('cCity', {{ type: 'bar', data: {{ labels: D.city.map(r => r.name), datasets: ds }}, options: o }});
-}}
-function setCity(btn) {{
-  $$('#citySeg button').forEach(b => b.classList.remove('on'));
-  btn.classList.add('on'); cityMode = btn.dataset.m; drawCity();
-}}
-
-function drawOverview() {{
-  if (!window.Chart) return;
-  drawInd(); drawCity();
-  let o;
-
-  o = baseOpts(true); o.plugins.legend = {{ display: false }};
-  o.scales.x.ticks.callback = v => '$' + (v / 1000).toFixed(0) + 'k';
-  o.plugins.tooltip = {{ callbacks: {{ label: c => money(c.raw) }} }};
-  mkC('cSal', {{ type: 'bar', data: {{ labels: D.sal.map(r => r.city), datasets: [{{ data: D.sal.map(r => r.avg), backgroundColor: cv('--amber'), borderRadius: 5 }}] }}, options: o }});
-
-  o = baseOpts(true); o.plugins.legend = {{ display: false }};
-  o.plugins.tooltip = {{ callbacks: {{ label: c => '$' + c.raw.toFixed(1) + 'M' }} }};
-  mkC('cFund', {{ type: 'bar', data: {{ labels: D.top_funded.map(r => r.name), datasets: [{{ data: D.top_funded.map(r => r.v), backgroundColor: cv('--violet'), borderRadius: 5 }}] }}, options: o }});
-
-  o = baseOpts(true); o.plugins.legend = {{ display: false }};
-  mkC('cHC', {{ type: 'bar', data: {{ labels: D.hc_chart.map(r => r.name), datasets: [{{ data: D.hc_chart.map(r => r.roles), backgroundColor: cv('--teal'), borderRadius: 5 }}] }}, options: o }});
-
-  o = baseOpts(false); o.scales.x.stacked = true; o.scales.y.stacked = true;
-  mkC('cYC', {{
-    type: 'bar',
-    data: {{
-      labels: D.yc_chart.map(r => r.ind),
-      datasets: [
-        {{ label: 'Hiring now', data: D.yc_chart.map(r => r.hiring),         backgroundColor: cv('--teal'),   borderRadius: 4 }},
-        {{ label: 'Not listed', data: D.yc_chart.map(r => r.total - r.hiring), backgroundColor: cv('--amber'), borderRadius: 4 }},
-      ]
-    }},
-    options: o
-  }});
-}}
-
-function drawGems() {{
-  if (!window.Chart || !D.gems.length) return;
-  const o = baseOpts(true); o.plugins.legend = {{ display: false }};
-  o.scales.x.ticks.callback = v => '$' + (v / 1000).toFixed(0) + 'k';
-  o.plugins.tooltip = {{ callbacks: {{ label: c => money(c.raw) }} }};
-  mkC('cGem', {{ type: 'bar', data: {{ labels: D.gems.map(r => r.name), datasets: [{{ data: D.gems.map(r => r.salary), backgroundColor: cv('--blue'), borderRadius: 5 }}] }}, options: o }});
-}}
-
-/* table builder */
-function mkTable(hostId, cols, rows, opts) {{
-  opts = opts || {{}};
+function mkTable(hostId, cols, rows) {{
   const el = $(hostId); if (!el) return;
   let sortI = -1, asc = true, q = '', hireOnly = false;
   el.innerHTML = `
-    <div class="tbl-tools">
-      <input type="search" placeholder="Search ${{opts.noun || 'rows'}}…" oninput="window['__tq_${{hostId}}'](this.value)">
-      ${{opts.hireFilter ? '<label><input type="checkbox" onchange="window[\'__th_' + hostId + '\'](this.checked)"> Hiring now only</label>' : ''}}
-      <span class="tbl-cnt" id="${{hostId}}_cnt"></span>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <input type="search" placeholder="Search…" style="flex:1;min-width:200px;max-width:340px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:10px;padding:9px 13px;font:inherit;font-size:14px" oninput="window['__q_${{hostId}}'](this.value)">
+      <label style="font-size:14px;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" onchange="window['__h_${{hostId}}'](this.checked)"> Hiring only</label>
+      <span id="${{hostId}}_cnt" style="font-size:13px;color:var(--mut);margin-left:auto"></span>
     </div>
     <div class="tbl-wrap">
       <table><thead><tr id="${{hostId}}_hd"></tr></thead><tbody id="${{hostId}}_tb"></tbody></table>
     </div>`;
-  window['__tq_' + hostId] = v => {{ q = v.toLowerCase(); render(); }};
-  window['__th_' + hostId] = v => {{ hireOnly = v; render(); }};
+  window['__q_' + hostId] = v => {{ q = v.toLowerCase(); render(); }};
+  window['__h_' + hostId] = v => {{ hireOnly = v; render(); }};
   const hd = $(`${{hostId}}_hd`);
   cols.forEach((c, i) => {{
     const th = document.createElement('th');
-    th.textContent = c.h;
-    if (c.r) th.classList.add('r');
+    th.textContent = c.h; if (c.r) th.classList.add('r');
     th.onclick = () => {{ asc = sortI === i ? !asc : !c.num; sortI = i; render(); }};
     hd.appendChild(th);
   }});
@@ -660,80 +891,67 @@ function mkTable(hostId, cols, rows, opts) {{
     if (sortI >= 0) {{
       const c = cols[sortI];
       r = [...r].sort((a, b) => {{
-        let A = a[c.k] == null ? '' : a[c.k];
-        let B = b[c.k] == null ? '' : b[c.k];
+        let A = a[c.k] ?? '', B = b[c.k] ?? '';
         if (c.num) {{
-          A = +String(A).replace(/[^0-9.]/g, '') || 0;
-          B = +String(B).replace(/[^0-9.]/g, '') || 0;
+          A = +String(A).replace(/[^0-9.]/g,'') || 0;
+          B = +String(B).replace(/[^0-9.]/g,'') || 0;
           return asc ? A - B : B - A;
         }}
         return asc ? String(A).localeCompare(String(B)) : String(B).localeCompare(String(A));
       }});
     }}
     $(`${{hostId}}_tb`).innerHTML = r.map(row =>
-      '<tr>' + cols.map(c => `<td class="${{c.r ? 'r' : ''}}">${{c.fmt ? c.fmt(row[c.k], row) : esc(row[c.k] == null ? '—' : row[c.k])}}</td>`).join('') + '</tr>'
+      '<tr>' + cols.map(c => `<td class="${{c.r?'r':''}}">${{c.fmt ? c.fmt(row[c.k],row) : esc(row[c.k]??'—')}}</td>`).join('') + '</tr>'
     ).join('');
     $(`${{hostId}}_cnt`).textContent = r.length + ' of ' + rows.length;
-    hd.querySelectorAll('th').forEach((th, i) => {{
-      th.textContent = cols[i].h + (i === sortI ? (asc ? ' ▲' : ' ▼') : '');
+    hd.querySelectorAll('th').forEach((th,i) => {{
+      th.textContent = cols[i].h + (i===sortI?(asc?' ▲':' ▼'):'');
       if (cols[i].r) th.classList.add('r');
     }});
   }}
   render();
 }}
 
-function statusTag(v) {{
-  if (!v || v === 'operating') return '<span class="tag tag-g">operating</span>';
-  if (v === 'acquired') return '<span class="tag tag-v">acquired</span>';
-  if (v === 'closed')   return '<span class="tag tag-r">closed</span>';
-  return '<span class="tag">' + esc(v) + '</span>';
-}}
-function hireTag(n) {{
-  return +n > 0 ? `<span class="tag tag-g">✓ ${{n}} role${{n == 1 ? '' : 's'}}</span>` : '<span style="color:var(--mut)">—</span>';
-}}
-
 function buildTables() {{
   mkTable('tFunded', [
-    {{ h: 'Company',    k: 'name' }},
-    {{ h: 'City',       k: 'city' }},
-    {{ h: 'Funding',    k: 'funding_raw', r: 1, num: 1, fmt: (_, row) => fmtFnd(row.funding_raw, row.funding) }},
-    {{ h: 'Founded',    k: 'founded', r: 1, num: 1 }},
-    {{ h: 'Status',     k: 'status', fmt: statusTag }},
-    {{ h: 'Hiring now', k: 'roles',  r: 1, num: 1, fmt: hireTag }},
-  ], D.funded, {{ hireFilter: true, noun: 'funded companies' }});
-
+    {{h:'Company',  k:'name'}},
+    {{h:'City',     k:'city'}},
+    {{h:'Market',   k:'market'}},
+    {{h:'Funding',  k:'funding_raw', r:1, num:1, fmt:(_, row)=>fmtFnd(row.funding_raw,row.funding)}},
+    {{h:'Founded',  k:'founded', r:1, num:1}},
+    {{h:'Status',   k:'status', fmt:statusTag}},
+    {{h:'Hiring',   k:'roles',  r:1, num:1, fmt:hireTag}},
+  ], D.funded);
   mkTable('tYC', [
-    {{ h: 'Company',      k: 'name' }},
-    {{ h: 'City',         k: 'city' }},
-    {{ h: 'Industry',     k: 'industry' }},
-    {{ h: 'Batch',        k: 'batch', r: 1, num: 1 }},
-    {{ h: 'Team',         k: 'team',  r: 1, num: 1 }},
-    {{ h: 'What they do', k: 'liner' }},
-    {{ h: 'Hiring now',   k: 'roles', r: 1, num: 1, fmt: hireTag }},
-  ], D.yc, {{ hireFilter: true, noun: 'YC startups' }});
-
+    {{h:'Company',      k:'name'}},
+    {{h:'City',         k:'city'}},
+    {{h:'Industry',     k:'industry'}},
+    {{h:'Batch',        k:'batch', r:1, num:1}},
+    {{h:'Team',         k:'team',  r:1, num:1}},
+    {{h:'What they do', k:'liner'}},
+    {{h:'Hiring',       k:'roles', r:1, num:1, fmt:hireTag}},
+  ], D.yc);
   mkTable('tGems', [
-    {{ h: 'Company',    k: 'name' }},
-    {{ h: 'City',       k: 'city' }},
-    {{ h: 'Open roles', k: 'roles',  r: 1, num: 1 }},
-    {{ h: 'Industry',   k: 'industries' }},
-    {{ h: 'Avg salary', k: 'salary', r: 1, num: 1, fmt: v => v ? money(v) : 'N/A' }},
-  ], D.gems, {{ noun: 'hidden gems' }});
-
+    {{h:'Company',    k:'name'}},
+    {{h:'City',       k:'city'}},
+    {{h:'Open roles', k:'roles',  r:1, num:1}},
+    {{h:'Industries', k:'industries'}},
+    {{h:'Avg salary', k:'salary', r:1, num:1, fmt:v=>v?money(v):'—'}},
+  ], D.gems);
   mkTable('tHC', [
-    {{ h: 'Company',    k: 'name' }},
-    {{ h: 'City',       k: 'city' }},
-    {{ h: 'Open roles', k: 'roles',   r: 1, num: 1 }},
-    {{ h: 'Salary min', k: 'sal_min', r: 1, num: 1, fmt: fmtSal }},
-    {{ h: 'Salary max', k: 'sal_max', r: 1, num: 1, fmt: fmtSal }},
-  ], D.hc, {{ noun: 'healthcare employers' }});
+    {{h:'Company',   k:'name'}},
+    {{h:'City',      k:'city'}},
+    {{h:'Open roles',k:'roles',   r:1, num:1}},
+    {{h:'Sal min',   k:'sal_min', r:1, num:1, fmt:fmtSal}},
+    {{h:'Sal max',   k:'sal_max', r:1, num:1, fmt:fmtSal}},
+  ], D.hc);
 }}
 
-/* match */
+/* Match search */
 const SYN = {{
-  health:   ['health','healthcare','healthtech','medical','clinical','patient','nursing','biotech','pharma','therapeutics'],
-  fintech:  ['fintech','finance','financial','payments','banking','insurance','crypto','mortgage','credit','trading'],
-  ai:       ['ai','agent','agents','ml','machine learning','automation','llm','automate','autonomous','data'],
+  health:   ['health','healthcare','healthtech','medical','clinical','patient','nursing','biotech','pharma'],
+  fintech:  ['fintech','finance','financial','payments','banking','insurance','crypto','mortgage','credit'],
+  ai:       ['ai','agent','agents','ml','machine learning','automation','llm','automate','data'],
   software: ['software','saas','b2b','cloud','security','devops','platform','api','infrastructure'],
   robotics: ['robot','robots','robotics','hardware','manufacturing','industrial','energy','sensors'],
   consumer: ['consumer','retail','media','games','game','social','video','content','edtech','education'],
@@ -744,18 +962,11 @@ const MCITIES = ['boston','cambridge','waltham','somerville','lowell','worcester
 
 function buildPool() {{
   const p = [];
-  D.funded.forEach(r => p.push({{ t: 'Funded', n: r.name, city: r.city,
-    text: (r.name + ' ' + r.city + ' ' + r.market).toLowerCase(), hire: r.roles,
-    meta: [r.funding ? '$' + r.funding + ' raised' : null, r.founded ? 'Founded ' + r.founded : null].filter(Boolean) }}));
-  D.yc.forEach(r => p.push({{ t: 'YC', n: r.name, city: r.city,
-    text: (r.name + ' ' + r.city + ' ' + r.industry + ' ' + r.liner).toLowerCase(), hire: r.roles,
-    meta: [r.industry, r.liner].filter(Boolean) }}));
-  D.gems.forEach(r => p.push({{ t: 'Gem', n: r.name, city: r.city,
-    text: (r.name + ' ' + r.city + ' ' + r.industries).toLowerCase(), hire: r.roles,
-    meta: [r.industries, r.salary ? money(r.salary) + ' avg pay' : null].filter(Boolean) }}));
+  D.funded.forEach(r => p.push({{t:'Funded',n:r.name,city:r.city,text:(r.name+' '+r.city+' '+r.market).toLowerCase(),hire:r.roles,meta:[r.funding?'$'+r.funding+' raised':null,r.founded?'Founded '+r.founded:null].filter(Boolean)}}));
+  D.yc.forEach(r => p.push({{t:'YC',n:r.name,city:r.city,text:(r.name+' '+r.city+' '+r.industry+' '+r.liner).toLowerCase(),hire:r.roles,meta:[r.industry,r.liner].filter(Boolean)}}));
+  D.gems.forEach(r => p.push({{t:'Gem',n:r.name,city:r.city,text:(r.name+' '+r.city+' '+r.industries).toLowerCase(),hire:r.roles,meta:[r.industries,r.salary?money(r.salary)+' avg pay':null].filter(Boolean)}}));
   return p;
 }}
-
 function runMatch() {{
   const q = $('matchQ').value.trim(), out = $('matchRes');
   if (!q) {{ out.innerHTML = '<p style="color:var(--mut);margin-top:14px">Type a few words about your interests.</p>'; return; }}
@@ -765,57 +976,47 @@ function runMatch() {{
   const pool = buildPool(), res = [];
   pool.forEach(c => {{
     let s = 0; const why = [];
-    toks.forEach(t => {{ if (t.length > 2 && c.text.includes(t)) {{ s += 2; why.push(t); }} }});
-    groups.forEach(g => {{ const hit = SYN[g].filter(w => c.text.includes(w)); if (hit.length) {{ s += 3; why.push(g); }} }});
-    wantCity.forEach(ct => {{ if (c.city.toLowerCase().includes(ct)) {{ s += 2; why.push(ct); }} }});
-    if (s > 0) {{ if (c.hire) {{ s += 1 + Math.min(c.hire, 10) / 10; why.push('hiring now'); }} res.push({{ ...c, s, why: [...new Set(why)] }}); }}
+    toks.forEach(t => {{ if (t.length>2 && c.text.includes(t)) {{ s+=2; why.push(t); }} }});
+    groups.forEach(g => {{ const hit = SYN[g].filter(w=>c.text.includes(w)); if (hit.length) {{ s+=3; why.push(g); }} }});
+    wantCity.forEach(ct => {{ if (c.city.toLowerCase().includes(ct)) {{ s+=2; why.push(ct); }} }});
+    if (s>0) {{ if (c.hire) {{ s+=1+Math.min(c.hire,10)/10; why.push('hiring now'); }} res.push({{...c,s,why:[...new Set(why)]}});  }}
   }});
-  res.sort((a, b) => b.s - a.s);
-  const top = res.slice(0, 12);
+  res.sort((a,b)=>b.s-a.s);
+  const top = res.slice(0,12);
   if (!top.length) {{ out.innerHTML = '<p style="color:var(--mut);margin-top:14px">No matches. Try healthcare, fintech, AI, software, or sales.</p>'; return; }}
-  out.innerHTML = '<p style="color:var(--mut);font-size:14px;margin:14px 0 10px">' + top.length + ' best matches from ' + pool.length + ' companies</p><div class="ma-res">'
+  out.innerHTML = '<p style="color:var(--mut);font-size:14px;margin:14px 0 10px">'+top.length+' best matches from '+pool.length+' companies</p><div class="ma-res">'
     + top.map(c => {{
-      const tc = c.t === 'YC' ? 'tag-a' : c.t === 'Funded' ? 'tag-v' : 'tag-g';
+      const tc = c.t==='YC'?'tag-a':c.t==='Funded'?'tag-v':'tag-g';
       return `<div class="ma-rc">
         <div class="rc-name">${{esc(c.n)}}</div>
-        <div class="rc-loc">${{esc(c.city || 'Location n/a')}}</div>
-        ${{c.meta.map(m => '<div class="rc-meta">' + esc(m) + '</div>').join('')}}
+        <div class="rc-loc">${{esc(c.city||'Location n/a')}}</div>
+        ${{c.meta.map(m=>'<div class="rc-meta">'+esc(m)+'</div>').join('')}}
         <div style="margin-top:8px">
           <span class="tag ${{tc}}">${{esc(c.t)}}</span>
-          ${{c.hire ? '<span class="tag tag-g">hiring · ' + c.hire + '</span>' : ''}}
-          ${{c.why.slice(0, 3).map(w => '<span class="tag">' + esc(w) + '</span>').join('')}}
+          ${{c.hire?'<span class="tag tag-g">hiring · '+c.hire+'</span>':''}}
+          ${{c.why.slice(0,3).map(w=>'<span class="tag">'+esc(w)+'</span>').join('')}}
         </div>
       </div>`;
     }}).join('') + '</div>';
 }}
-
-['Healthtech or biotech','Fintech in Boston','AI agents','Software & cloud','Sales or marketing','Robotics & hardware'].forEach(t => {{
+['Healthtech or biotech','Fintech in Boston','AI agents','Software & cloud','Sales or marketing'].forEach(t => {{
   const b = document.createElement('button');
   b.className = 'ma-chip'; b.textContent = t;
   b.onclick = () => {{ $('matchQ').value = t; runMatch(); }};
-  $('matchChips').appendChild(b);
+  const chips = $('matchChips');
+  if (chips) chips.appendChild(b);
 }});
-$('matchQ').addEventListener('keydown', e => {{ if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runMatch(); }});
+(function() {{
+  const q = $('matchQ');
+  if (q) q.addEventListener('keydown', e => {{ if (e.key==='Enter' && (e.ctrlKey||e.metaKey)) runMatch(); }});
+}})();
 
-/* init — wait for DOM to be fully attached before populating */
-function _maInit() {{
-  if (!document.getElementById('kpiGrid')) {{
-    setTimeout(_maInit, 80);   /* retry until Marimo has attached the HTML */
-    return;
-  }}
-  buildKPIs();
+/* Init */
+(function _init() {{
+  if (!$('kpiGrid')) {{ setTimeout(_init, 80); return; }}
+  animateKPIs();
   buildTables();
-  if (window.Chart) {{
-    drawOverview();
-  }} else {{
-    var s = document.createElement('script');
-    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-    s.onload = function() {{ if (CUR === 'overview') drawOverview(); }};
-    s.onerror = function() {{ console.warn('Chart.js CDN blocked — charts unavailable'); }};
-    document.head.appendChild(s);
-  }}
-}}
-_maInit();
+}})();
 </script>
 """)
 
