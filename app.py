@@ -541,7 +541,7 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
        chart_sal, chart_fund, chart_hc, chart_yc, chart_gem,
        tbl_funded, tbl_yc, tbl_gems, tbl_hc,
        cat_css, cat_inputs, cat_labels, cat_panes,
-       funded, yc, gems, run_match_ai,
+       funded, yc, gems, run_match_ai, run_match_py,
        match_input, mo):
 
     import html as _hm
@@ -553,7 +553,11 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
     _q = match_input.value.strip()
     _searched = len(_q) >= 3
     if _searched:
-        _results, _ai_summary = run_match_ai(_q, funded, yc, gems)
+        # Use AI only when query is a real sentence; keyword match for short queries
+        if len(_q) >= 15:
+            _results, _ai_summary = run_match_ai(_q, funded, yc, gems)
+        else:
+            _results, _ai_summary = run_match_py(_q, funded, yc, gems), ""
         if _results:
             def _rc(c):
                 src = c.get("src","")
