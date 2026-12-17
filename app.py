@@ -493,9 +493,11 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
                     "Extract search filters from this person's description "
                     "and return ONLY valid JSON with no extra text:\n"
                     "{\n"
-                    '  "keywords": ["relevant", "job", "or", "industry", "keywords"],\n'
+                    '  "keywords": ["relevant", "industry", "keywords"],\n'
                     '  "city": "city name or null",\n'
                     '  "industry": "industry category or null",\n'
+                    '  "funding_stage": "seed/series_a/series_b/series_c or null",\n'
+                    '  "job_role": "job title or function or null",\n'
                     '  "summary": "one sentence: what kind of MA company fits them"\n'
                     "}\n"
                     f"Person's description: \"{query.strip()}\""
@@ -510,20 +512,42 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
                 if raw.startswith("json"):
                     raw = raw[4:].strip()
             filters = _jl.loads(raw)
-            ai_summary = filters.get("summary", "") or ""
-            extra_kws  = [k.lower() for k in (filters.get("keywords") or [])]
-            city_hint  = (filters.get("city")     or "").lower()
-            ind_hint   = (filters.get("industry") or "").lower()
+            ai_summary     = filters.get("summary", "") or ""
+            extra_kws      = [k.lower() for k in (filters.get("keywords") or [])]
+            city_hint      = (filters.get("city")          or "").lower()
+            ind_hint       = (filters.get("industry")      or "").lower()
+            funding_stage  = (filters.get("funding_stage") or "").lower().replace(" ", "_")
+            job_role       = (filters.get("job_role")      or "").lower()
         except Exception:
             # API unavailable or parse error — fall back to plain keyword match
             return run_match_py(query, funded_data, yc_data, gems_data), ""
         # Augment the original query with AI-extracted terms before scoring
         aug = query + " " + " ".join(extra_kws)
-        if city_hint:
-            aug += " " + city_hint
-        if ind_hint:
-            aug += " " + ind_hint
-        return run_match_py(aug, funded_data, yc_data, gems_data), ai_summary
+        if city_hint:    aug += " " + city_hint
+        if ind_hint:     aug += " " + ind_hint
+        if job_role:     aug += " " + job_role
+        results = run_match_py(aug, funded_data, yc_data, gems_data)
+        # Boost companies matching the requested funding stage
+        stage_ranges = {
+            "seed":     (0,    2e6),
+            "series_a": (2e6,  15e6),
+            "series_b": (15e6, 50e6),
+            "series_c": (50e6, float("inf")),
+        }
+        if funding_stage in stage_ranges:
+            lo, hi = stage_ranges[funding_stage]
+            for r in results:
+                fr = r.get("funding_raw", 0) or 0
+                if lo <= fr < hi:
+                    r["score"] += 3
+        # Boost companies where job role keywords appear in their text
+        if job_role:
+            role_toks = [t for t in job_role.split() if len(t) > 2]
+            for r in results:
+                if any(t in r.get("text", "") for t in role_toks):
+                    r["score"] += 2
+        results.sort(key=lambda x: -x["score"])
+        return results[:12], ai_summary
 
     # Marimo won't export underscore-prefixed names across cells — alias everything
     kpi_html       = _kpi_html
@@ -563,7 +587,7 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
 @app.cell
 def __(mo):
     match_input = mo.ui.text_area(
-        placeholder="Type interests and pause — e.g. healthtech boston, fintech YC, AI data…",
+        placeholder="e.g. Looking for a healthtech startup with Series A funding hiring for a sales executive in Boston",
         rows=3,
     )
     return (match_input,)
@@ -789,17 +813,10 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
 
 <div id="v-match" class="ma-view">
   <h1 class="ma-h1">Find the startup that fits you</h1>
-  <p class="ma-sub">Browse by interest category, or search by description below.</p>
-  {cat_inputs}
-  {city_inputs}
-  <div class="ma-citybar">{city_labels}</div>
-  <div class="ma-catbar">{cat_labels}</div>
-  {cat_panes}
+  <p class="ma-sub">Describe what you're looking for — industry, funding stage, role, city — and see your best matches.</p>
   <div class="ma-search-card">
-    <p>Or search by description — results appear as you type</p>
     {match_input}
     {_match_res_html}
-
   </div>
 </div>
 
