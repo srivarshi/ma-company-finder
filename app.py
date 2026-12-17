@@ -818,6 +818,12 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
     {match_input}
     {_match_res_html}
   </div>
+  <h2 style="font-size:17px;font-weight:600;margin:28px 0 6px">Or browse by category</h2>
+  {cat_inputs}
+  {city_inputs}
+  <div class="ma-citybar">{city_labels}</div>
+  <div class="ma-catbar">{cat_labels}</div>
+  {cat_panes}
 </div>
 
 <div id="v-funded" class="ma-view">
