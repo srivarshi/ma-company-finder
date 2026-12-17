@@ -332,6 +332,12 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
         _hits.sort(key=lambda x: (-x.get("roles",0), x["name"]))
         _mcats[_cname] = _hits[:8]
 
+    def _city_key(city):
+        c = (city or "").lower()
+        for k in ["boston","cambridge","waltham","somerville"]:
+            if k in c: return k
+        return "other"
+
     def _match_cards(companies):
         if not companies:
             return "<p style='color:var(--mut);padding:16px'>No matches found</p>"
@@ -343,12 +349,13 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
             roles = c.get("roles",0) or 0
             desc = c.get("liner","") or c.get("market","") or c.get("industries","") or ""
             funding = c.get("funding","")
+            ck      = _city_key(city)
             _loc    = _esc(city) if city else "Massachusetts"
             _desc_h = f'<div class="rc-meta">{_esc(desc[:60])}</div>' if desc else ""
             _fund_h = f'<div class="rc-meta">💰 ${_esc(funding)} raised</div>' if funding else ""
             _hire_h = f'<span class="tag tag-g">✓ {roles} role{"s" if roles!=1 else ""}</span>' if roles > 0 else ""
             cards.append(
-                f'<div class="ma-rc">'
+                f'<div class="ma-rc" data-city="{ck}">'
                 f'<div class="rc-name">{_esc(c["name"])}</div>'
                 f'<div class="rc-loc">📍 {_loc}</div>'
                 f'{_desc_h}{_fund_h}'
@@ -378,6 +385,28 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
         f"#{cid}:checked~#cp-{cid}{{display:block;}}"
         f"#{cid}:checked~.ma-catbar label[for='{cid}']{{background:var(--blue);color:#fff;}}"
         for cid in _cat_ids
+    )
+
+    # ── City filter (CSS-driven, siblings of cat panes) ───────────────────────
+    _city_defs = [("city-all","All MA"), ("city-bo","Boston"),
+                  ("city-ca","Cambridge"), ("city-wa","Waltham")]
+    _city_inputs = "".join(
+        f'<input type="radio" name="ma-city" id="{cid}"{" checked" if i==0 else ""}>\n'
+        for i, (cid, _) in enumerate(_city_defs)
+    )
+    _city_labels = "".join(
+        f'<label for="{cid}" class="ma-catl">{_esc(cname)}</label>\n'
+        for cid, cname in _city_defs
+    )
+    _city_css = (
+        "#city-all:checked~.ma-citybar label[for='city-all'],"
+        "#city-bo:checked~.ma-citybar label[for='city-bo'],"
+        "#city-ca:checked~.ma-citybar label[for='city-ca'],"
+        "#city-wa:checked~.ma-citybar label[for='city-wa']"
+        "{background:var(--teal);color:#fff;}"
+        "#city-bo:checked~.ma-catpane .ma-rc:not([data-city='boston']){display:none!important;}"
+        "#city-ca:checked~.ma-catpane .ma-rc:not([data-city='cambridge']){display:none!important;}"
+        "#city-wa:checked~.ma-catpane .ma-rc:not([data-city='waltham']){display:none!important;}"
     )
 
     # ── KPI HTML (static, always visible) ────────────────────────────────────
@@ -515,6 +544,9 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
     cat_inputs     = _cat_inputs
     cat_labels     = _cat_labels
     cat_panes      = _cat_panes
+    city_inputs    = _city_inputs
+    city_labels    = _city_labels
+    city_css       = _city_css
     dj             = json.dumps(_D)
     funded         = _funded
     yc             = _yc
@@ -524,6 +556,7 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
             chart_sal, chart_fund, chart_hc, chart_yc, chart_gem,
             tbl_funded, tbl_yc, tbl_gems, tbl_hc,
             cat_css, cat_inputs, cat_labels, cat_panes,
+            city_inputs, city_labels, city_css,
             dj, funded, yc, gems, run_match_py, run_match_ai)
 
 # ── Cell 3: match text area (value read in cell 4) ───────────────────────────
@@ -541,6 +574,7 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
        chart_sal, chart_fund, chart_hc, chart_yc, chart_gem,
        tbl_funded, tbl_yc, tbl_gems, tbl_hc,
        cat_css, cat_inputs, cat_labels, cat_panes,
+       city_inputs, city_labels, city_css,
        funded, yc, gems, run_match_ai, run_match_py,
        match_input, mo):
 
@@ -592,9 +626,9 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
                 f"&ldquo;{_e(_q)}&rdquo;. Try: healthtech, fintech, AI, software, sales, Boston.</p>"
             )
 
-    # Keep the Match tab active when a search has been run
-    _t_ov = "" if _searched else "checked"
-    _t_ma = "checked" if _searched else ""
+    # Find My Match is the default landing tab (per class feedback)
+    _t_ov = ""
+    _t_ma = "checked"
 
     # ── Full SPA render ──────────────────────────────────────────────────────
     mo.Html(f"""
@@ -691,7 +725,9 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
   transition:background .12s,color .12s;background:var(--card);}}
 .ma-catl:hover{{border-color:var(--blue);color:var(--blue);}}
 .ma-catpane{{display:none;}}
+.ma-citybar{{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px;}}
 {cat_css}
+{city_css}
 .ma-res{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:4px;}}
 .ma-rc{{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--card);box-shadow:var(--sh);}}
 .ma-rc:hover{{box-shadow:0 4px 20px rgba(15,23,42,.12);}}
@@ -755,6 +791,8 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
   <h1 class="ma-h1">Find the startup that fits you</h1>
   <p class="ma-sub">Browse by interest category, or search by description below.</p>
   {cat_inputs}
+  {city_inputs}
+  <div class="ma-citybar">{city_labels}</div>
   <div class="ma-catbar">{cat_labels}</div>
   {cat_panes}
   <div class="ma-search-card">
