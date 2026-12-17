@@ -12,18 +12,20 @@ def __():
     import html as html_mod
     from collections import Counter
     from dotenv import load_dotenv
-    from openai import OpenAI
-
     load_dotenv()
     DB_PATH = "db/database.duckdb"
 
     def get_con():
         return duckdb.connect(DB_PATH, read_only=True)
 
-    openrouter_client = OpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=os.getenv("OPENROUTER_API_KEY", ""),
-    )
+    try:
+        from openai import OpenAI
+        openrouter_client = OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=os.getenv("OPENROUTER_API_KEY", ""),
+        )
+    except Exception:
+        openrouter_client = None
 
     return Counter, html_mod, get_con, json, mo, openrouter_client
 
@@ -484,6 +486,8 @@ def __(Counter, html_mod, get_con, json, mo, openrouter_client):
         """Call DeepSeek to extract keywords/city/industry/summary, then score."""
         if not query or not query.strip():
             return [], ""
+        if openrouter_client is None:
+            return run_match_py(query, funded_data, yc_data, gems_data), ""
         import json as _jl
         ai_summary = ""
         try:
@@ -611,12 +615,17 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
     _q = match_input.value.strip()
     _searched = len(_q) >= 3
     if _searched:
-        # Use AI only when query is a real sentence; keyword match for short queries
-        if len(_q) >= 15:
-            _results, _ai_summary = run_match_ai(_q, funded, yc, gems)
-        else:
-            _results, _ai_summary = run_match_py(_q, funded, yc, gems), ""
-        if _results:
+        try:
+            # Use AI only when query is a real sentence; keyword match for short queries
+            if len(_q) >= 15:
+                _results, _ai_summary = run_match_ai(_q, funded, yc, gems)
+            else:
+                _results, _ai_summary = run_match_py(_q, funded, yc, gems), ""
+        except Exception as _search_err:
+            _results = []
+            _ai_summary = ""
+            _match_res_html = f"<p style='color:red;margin-top:14px'>Search error: {str(_search_err)[:200]}</p>"
+        if _results and not _match_res_html:
             def _rc(c):
                 src = c.get("src","")
                 sc = {"Funded":"tag-v","YC":"tag-a","Gem":"tag-g"}.get(src,"tag")
@@ -644,7 +653,7 @@ def __(kpi_html, chart_ind, chart_ind_co, chart_city_co, chart_city_post,
                 _summary_html + _count_html +
                 f'<div class="ma-res">{"".join(_rc(r) for r in _results)}</div>'
             )
-        else:
+        elif not _match_res_html:
             _match_res_html = (
                 f"<p style='color:var(--mut);margin-top:14px'>No matches for "
                 f"&ldquo;{_e(_q)}&rdquo;. Try: healthtech, fintech, AI, software, sales, Boston.</p>"
